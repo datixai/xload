@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 import requests
 
 from . import __version__, CREDIT, REPO_URL
+from . import install as installer
 from .config import CATEGORIES, Settings
 from .engine import (COMPLETE, DOWNLOADING, ERROR, PAUSED, QUEUED, STOPPED, Download,
                      human_size, human_time, name_from_url)
@@ -294,51 +295,82 @@ class GrabberDialog(tk.Toplevel):
         self.v_info.set(f"Added {len(sel)} links to the queue.")
 
 
-class PropertiesDialog(tk.Toplevel):
-    """Live progress window with a segment map, like a classic download manager."""
+SEG_COLORS = ["#2563eb", "#16a34a", "#d97706", "#9333ea", "#dc2626", "#0891b2", "#4f46e5", "#65a30d",
+              "#c2410c", "#be185d", "#0d9488", "#7c3aed"]
+
+
+class ProgressDialog(tk.Toplevel):
+    """Live window for one download: totals, speed, time left and every connection's part."""
 
     def __init__(self, app, dl):
         super().__init__(app.root)
         self.app, self.dl = app, dl
-        self.title(dl.filename)
-        self.transient(app.root)
-        self.geometry("620x420")
-        f = ttk.Frame(self, padding=10)
+        self.geometry("780x720")
+        self.minsize(640, 560)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self._seg_speed = {}                         # id(seg) -> [last_pos, last_time, speed]
+        f = ttk.Frame(self, padding=12)
         f.pack(fill="both", expand=True)
         f.columnconfigure(1, weight=1)
-        self.vars = {}
-        labels = ["File", "Status", "Size", "Downloaded", "Speed", "Time left", "Connections",
-                  "Resume support", "Saved to"]
-        for i, k in enumerate(labels):
-            ttk.Label(f, text=k, foreground="#555").grid(row=i, column=0, sticky="w", pady=1)
-            v = tk.StringVar()
-            ttk.Label(f, textvariable=v).grid(row=i, column=1, sticky="w", pady=1)
-            self.vars[k] = v
-        r = len(labels)
-        ttk.Label(f, text="Address", foreground="#555").grid(row=r, column=0, sticky="w")
+        f.columnconfigure(3, weight=1)
+
+        self.v_name = tk.StringVar()
+        ttk.Label(f, textvariable=self.v_name, font=("Segoe UI", 12, "bold")).grid(
+            row=0, column=0, columnspan=4, sticky="w")
         self.v_url = tk.StringVar(value=dl.url)
-        ttk.Entry(f, textvariable=self.v_url).grid(row=r, column=1, sticky="ew")
-        self.bar = ttk.Progressbar(f, maximum=100)
-        self.bar.grid(row=r + 1, column=0, columnspan=2, sticky="ew", pady=(10, 4))
-        self.canvas = tk.Canvas(f, height=22, bg="#e9eef5", highlightthickness=0)
-        self.canvas.grid(row=r + 2, column=0, columnspan=2, sticky="ew")
-        ttk.Label(f, text="Each blue block is one connection's finished part of the file.",
-                  foreground="#666").grid(row=r + 3, column=0, columnspan=2, sticky="w")
-        lim = ttk.Frame(f)
-        lim.grid(row=r + 4, column=0, columnspan=2, sticky="w", pady=6)
-        ttk.Label(lim, text="Speed limit for this file (KB/s, 0 = none)").pack(side="left")
+        ttk.Entry(f, textvariable=self.v_url).grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 8))
+        ttk.Button(f, text="Update link", command=self.update_url).grid(row=1, column=3, sticky="e", pady=(4, 8))
+
+        self.vars = {}
+        stats = [("Status", 0, 0), ("File size", 0, 2), ("Downloaded", 1, 0), ("Transfer rate", 1, 2),
+                 ("Time left", 2, 0), ("Resume support", 2, 2), ("Connections", 3, 0), ("Elapsed", 3, 2)]
+        for label, r, c in stats:
+            ttk.Label(f, text=label, foreground="#64748b").grid(row=2 + r, column=c, sticky="w", padx=(0, 8))
+            v = tk.StringVar()
+            ttk.Label(f, textvariable=v, font=("Segoe UI", 10, "bold")).grid(row=2 + r, column=c + 1, sticky="w")
+            self.vars[label] = v
+
+        self.bar = ttk.Progressbar(f, maximum=1000)
+        self.bar.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(12, 2))
+        self.v_pct = tk.StringVar()
+        ttk.Label(f, textvariable=self.v_pct, font=("Segoe UI", 18, "bold"), foreground="#1e3a8a").grid(
+            row=7, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, text="One colour per connection", foreground="#64748b").grid(
+            row=7, column=2, columnspan=2, sticky="e")
+        self.canvas = tk.Canvas(f, height=26, bg="#e2e8f0", highlightthickness=1, highlightbackground="#cbd5e1")
+        self.canvas.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(2, 10))
+
+        self.table = ttk.Treeview(f, columns=("n", "range", "got", "size", "speed", "state"),
+                                  show="headings", height=10)
+        for key, text, w, anchor in [("n", "#", 40, "center"), ("range", "Starts at", 100, "e"),
+                                     ("got", "Downloaded", 110, "e"), ("size", "Part size", 100, "e"),
+                                     ("speed", "Speed", 100, "e"), ("state", "Status", 200, "w")]:
+            self.table.heading(key, text=text)
+            self.table.column(key, width=w, anchor=anchor, stretch=key == "state")
+        self.table.grid(row=9, column=0, columnspan=4, sticky="nsew")
+        f.rowconfigure(9, weight=1)
+
+        bottom = ttk.Frame(f)
+        bottom.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        ttk.Label(bottom, text="Speed limit KB/s").pack(side="left")
         self.v_lim = tk.IntVar(value=dl.limit_kb)
-        ttk.Spinbox(lim, from_=0, to=1000000, increment=50, textvariable=self.v_lim, width=8,
+        ttk.Spinbox(bottom, from_=0, to=1000000, increment=50, textvariable=self.v_lim, width=8,
                     command=self.set_limit).pack(side="left", padx=4)
-        ttk.Button(lim, text="Apply", command=self.set_limit).pack(side="left")
-        b = ttk.Frame(f)
-        b.grid(row=r + 5, column=0, columnspan=2, sticky="e")
-        self.btn = ttk.Button(b, text="Pause", command=self.toggle)
-        self.btn.pack(side="left", padx=4)
-        ttk.Button(b, text="Update address", command=self.update_url).pack(side="left", padx=4)
-        ttk.Button(b, text="Open folder", command=lambda: show_in_folder(str(dl.path))).pack(side="left", padx=4)
-        ttk.Button(b, text="Close", command=self.destroy).pack(side="left", padx=4)
+        ttk.Button(bottom, text="Apply", command=self.set_limit).pack(side="left")
+        self.btn_close = ttk.Button(bottom, text="Hide", command=self.close)
+        self.btn_close.pack(side="right", padx=3)
+        self.btn_folder = ttk.Button(bottom, text="Open folder",
+                                     command=lambda: show_in_folder(str(self.dl.path)))
+        self.btn_folder.pack(side="right", padx=3)
+        self.btn_open = ttk.Button(bottom, text="Open file", command=lambda: open_path(str(self.dl.path)))
+        self.btn = ttk.Button(bottom, text="Pause", command=self.toggle)
+        self.btn.pack(side="right", padx=3)
+        app.dialogs[dl.id] = self
         self.tick()
+
+    def close(self):
+        self.app.dialogs.pop(self.dl.id, None)
+        self.destroy()
 
     def set_limit(self):
         try:
@@ -348,7 +380,7 @@ class PropertiesDialog(tk.Toplevel):
             pass
 
     def update_url(self):
-        """Refresh an expired download link without losing progress."""
+        """Replace an expired link without losing progress."""
         url = self.v_url.get().strip()
         if URL_RE.match(url) and url != self.dl.url:
             running = self.dl.running
@@ -358,11 +390,12 @@ class PropertiesDialog(tk.Toplevel):
             self.app.mgr.save()
             if running:
                 self.dl.start()
-            messagebox.showinfo("Xload", "Address updated. Progress was kept.", parent=self)
+            messagebox.showinfo("Xload", "Link updated. Progress was kept.", parent=self)
 
     def toggle(self):
         if self.dl.running:
             self.dl.pause()
+            self.app.mgr.save()
         else:
             self.dl.start()
 
@@ -370,31 +403,70 @@ class PropertiesDialog(tk.Toplevel):
         if not self.winfo_exists():
             return
         d = self.dl
-        self.vars["File"].set(d.filename)
+        now = time.monotonic()
+        pct = d.progress
+        self.title(f"{pct:.0f}%  {d.filename}")
+        self.v_name.set(d.filename)
         self.vars["Status"].set(d.status + (f": {d.error}" if d.error else ""))
-        self.vars["Size"].set(human_size(d.size))
-        self.vars["Downloaded"].set(f"{human_size(d.downloaded)} ({d.progress:.1f}%)")
-        self.vars["Speed"].set(f"{human_size(d.speed)}/s" if d.running else "")
-        self.vars["Time left"].set(human_time(d.eta) if d.running else "")
-        active = sum(1 for s in d.segments if s.active)
-        self.vars["Connections"].set(f"{active} active, {len(d.segments)} parts")
-        self.vars["Resume support"].set("Yes" if d.resumable else ("No" if d.size >= 0 else "Unknown"))
-        self.vars["Saved to"].set(str(d.path))
-        self.bar["value"] = d.progress
-        self.btn.config(text="Pause" if d.running else "Resume",
-                        state="disabled" if d.status == COMPLETE else "normal")
+        self.vars["File size"].set(human_size(d.size))
+        self.vars["Downloaded"].set(f"{human_size(d.downloaded if d.status != COMPLETE else d.size)}"
+                                    + (f"  of  {human_size(d.size)}" if d.size > 0 else ""))
+        self.vars["Transfer rate"].set(f"{human_size(d.speed)}/s" if d.running else "")
+        self.vars["Time left"].set(human_time(d.eta) if d.running else ("Done" if d.status == COMPLETE else ""))
+        self.vars["Resume support"].set("Yes" if d.resumable else ("No" if d.size >= 0 else "Checking..."))
+        segs = sorted(list(d.segments), key=lambda s: s.start)
+        active = sum(1 for s in segs if s.active)
+        self.vars["Connections"].set(f"{active} working, {len(segs)} parts")
+        if d.running and not hasattr(self, "_t0"):
+            self._t0 = now
+        if hasattr(self, "_t0"):
+            self.vars["Elapsed"].set(human_time(now - self._t0) or "0s")
+        self.bar["value"] = pct * 10
+        self.v_pct.set(f"{pct:.1f}%")
+
+        # colour map: each connection's part, filled as it downloads
         c = self.canvas
         c.delete("all")
         w = max(c.winfo_width(), 10)
         if d.status == COMPLETE:
-            c.create_rectangle(0, 0, w, 22, fill="#2b6cb0", width=0)
+            c.create_rectangle(0, 0, w, 28, fill="#16a34a", width=0)
         elif d.size > 0:
-            for s in list(d.segments):
-                x0 = s.start / d.size * w
-                x1 = s.pos / d.size * w
-                c.create_rectangle(x0, 0, x1, 22, fill="#2b6cb0", width=0)
-                c.create_line(x0, 0, x0, 22, fill="#ffffff")
-        self.after(500, self.tick)
+            for i, s in enumerate(segs):
+                color = SEG_COLORS[(s.conn_no - 1 if s.conn_no else i) % len(SEG_COLORS)]
+                x0, x1 = s.start / d.size * w, (s.pos) / d.size * w
+                c.create_rectangle(x0, 0, x1, 28, fill=color, width=0)
+                c.create_line(x0, 0, x0, 28, fill="#ffffff")
+
+        # connections table
+        rows = []
+        for i, s in enumerate(segs):
+            st = self._seg_speed.setdefault(id(s), [s.pos, now, 0.0])
+            dt = now - st[1]
+            if dt >= 0.5:
+                inst = (s.pos - st[0]) / dt
+                st[2] = inst if st[2] == 0 else st[2] * 0.6 + inst * 0.4
+                st[0], st[1] = s.pos, now
+            size = (s.end - s.start + 1) if s.end is not None else None
+            state = s.state if (s.active or s.done or s.state not in ("Receiving data...", "Connecting...")) else "Waiting"
+            if s.done:
+                state = "Complete"
+            rows.append((str(s.conn_no or i + 1) if s.active else "-", human_size(s.start),
+                         human_size(s.pos - s.start), human_size(size) if size is not None else "Unknown",
+                         f"{human_size(st[2])}/s" if s.active and st[2] > 0 else "", state))
+        kids = self.table.get_children()
+        if len(kids) != len(rows):
+            self.table.delete(*kids)
+            kids = [self.table.insert("", "end") for _ in rows]
+        for k, r in zip(kids, rows):
+            self.table.item(k, values=r)
+
+        done = d.status == COMPLETE
+        self.btn.config(text="Pause" if d.running else "Resume", state="disabled" if done else "normal")
+        if done and not self.btn_open.winfo_ismapped():
+            self.btn.pack_forget()
+            self.btn_open.pack(side="right", padx=3)
+            self.btn_close.config(text="Close")
+        self.after(250, self.tick)
 
 
 class OptionsDialog(tk.Toplevel):
@@ -427,6 +499,20 @@ class OptionsDialog(tk.Toplevel):
         self.v_done = tk.BooleanVar(value=st["show_complete_dialog"])
         ttk.Checkbutton(g, text="Show a message when a download finishes",
                         variable=self.v_done).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        self.v_tray = tk.BooleanVar(value=st["close_to_tray"])
+        ttk.Checkbutton(g, text="Close button keeps Xload running in the tray",
+                        variable=self.v_tray).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
+        self.v_prog = tk.BooleanVar(value=st["show_progress_window"])
+        ttk.Checkbutton(g, text="Open the progress window when a download starts",
+                        variable=self.v_prog).grid(row=8, column=0, columnspan=3, sticky="w", **pad)
+        self.v_notify = tk.BooleanVar(value=st["notify"])
+        ttk.Checkbutton(g, text="Show Windows notifications",
+                        variable=self.v_notify).grid(row=6, column=0, columnspan=3, sticky="w", **pad)
+        self.v_auto = tk.BooleanVar(value=installer.autostart_enabled())
+        cb = ttk.Checkbutton(g, text="Start Xload with Windows (in the tray)", variable=self.v_auto)
+        cb.grid(row=7, column=0, columnspan=3, sticky="w", **pad)
+        if not installer.frozen():
+            cb.state(["disabled"])
 
         c = ttk.Frame(nb, padding=8)
         nb.add(c, text="Connection")
@@ -467,7 +553,17 @@ class OptionsDialog(tk.Toplevel):
             "Then right-click any link and pick 'Download with Xload', or let the\n"
             "extension take over normal browser downloads automatically.")).grid(
             row=1, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Button(br, text="Open extension folder", command=self.open_ext).grid(row=2, column=0, sticky="w", **pad)
+        self.v_confirm = tk.BooleanVar(value=st["browser_confirm"])
+        ttk.Checkbutton(br, text="Ask before starting links sent from the browser",
+                        variable=self.v_confirm).grid(row=2, column=0, columnspan=2, sticky="w", **pad)
+        bb = ttk.Frame(br)
+        bb.grid(row=3, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Button(bb, text="Open extension folder", command=self.open_ext).pack(side="left", padx=(0, 4))
+        ttk.Button(bb, text="Copy folder path", command=self.copy_ext).pack(side="left", padx=4)
+        ttk.Button(bb, text="Chrome extensions page",
+                   command=lambda: self.open_browser("chrome", "chrome://extensions")).pack(side="left", padx=4)
+        ttk.Button(bb, text="Edge extensions page",
+                   command=lambda: self.open_browser("msedge", "edge://extensions")).pack(side="left", padx=4)
 
         b = ttk.Frame(self, padding=8)
         b.pack(anchor="e")
@@ -475,7 +571,17 @@ class OptionsDialog(tk.Toplevel):
         ttk.Button(b, text="Cancel", command=self.destroy).pack(side="left")
 
     def open_ext(self):
-        open_path(str(app_root() / "extension"))
+        open_path(str(installer.extension_dir()))
+
+    def copy_ext(self):
+        self.clipboard_clear()
+        self.clipboard_append(str(installer.extension_dir()))
+
+    def open_browser(self, exe, page):
+        try:
+            subprocess.Popen(["cmd", "/c", "start", "", exe, page], creationflags=installer.NO_WINDOW)
+        except OSError as e:
+            messagebox.showerror("Xload", str(e), parent=self)
 
     def browse(self):
         d = filedialog.askdirectory(parent=self, initialdir=self.v_dir.get())
@@ -490,6 +596,12 @@ class OptionsDialog(tk.Toplevel):
             st["monitor_clipboard"] = self.v_clip.get()
             st["clipboard_exts"] = self.v_exts.get()
             st["show_complete_dialog"] = self.v_done.get()
+            st["close_to_tray"] = self.v_tray.get()
+            st["notify"] = self.v_notify.get()
+            st["show_progress_window"] = self.v_prog.get()
+            st["browser_confirm"] = self.v_confirm.get()
+            if installer.frozen() and self.v_auto.get() != installer.autostart_enabled():
+                installer.set_autostart(self.v_auto.get())
             st["connections"] = max(1, min(32, int(self.v_conn.get())))
             st["max_active"] = max(1, int(self.v_act.get()))
             st["retries"] = max(0, int(self.v_ret.get()))
@@ -560,28 +672,78 @@ class SchedulerDialog(tk.Toplevel):
         self.destroy()
 
 
-def app_root():
-    from pathlib import Path
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
+class Tray:
+    """Notification area icon (needs pystray; Xload still works without it)."""
+
+    def __init__(self, app):
+        self.app = app
+        self.icon = None
+        try:
+            import pystray
+            from PIL import Image
+        except ImportError:
+            return
+        ui = app.ui
+        mgr = app.mgr
+        menu = pystray.Menu(
+            pystray.MenuItem("Open Xload", lambda: ui(app.show), default=True),
+            pystray.MenuItem("Add URL...", lambda: ui(lambda: (app.show(), app.add_url()))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Resume all", lambda: ui(mgr.resume_all)),
+            pystray.MenuItem("Pause all", lambda: ui(mgr.pause_all)),
+            pystray.MenuItem("Start queue", lambda: ui(mgr.start_queue)),
+            pystray.MenuItem("Stop queue", lambda: ui(mgr.stop_queue)),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Exit", lambda: ui(lambda: app.quit(confirm=False))),
+        )
+        try:
+            img = Image.open(installer.resource("assets", "xload.png"))
+            self.icon = pystray.Icon("Xload", img, "Xload", menu)
+            self.icon.run_detached()
+        except Exception:                            # noqa: BLE001
+            self.icon = None
+
+    def notify(self, text, title="Xload"):
+        if self.icon:
+            try:
+                self.icon.notify(text, title)
+            except Exception:                        # noqa: BLE001
+                pass
+
+    def tooltip(self, text):
+        if self.icon:
+            self.icon.title = text[:120]
+
+    def stop(self):
+        if self.icon:
+            self.icon.stop()
 
 
 # ================================================================== main window
 class App:
-    COLS = [("name", "File name", 280), ("size", "Size", 90), ("progress", "Progress", 80),
-            ("status", "Status", 110), ("speed", "Speed", 90), ("eta", "Time left", 80),
+    COLS = [("name", "File name", 260), ("size", "Size", 85), ("done", "Downloaded", 170),
+            ("progress", "Progress", 75),
+            ("status", "Status", 115), ("speed", "Speed", 90), ("eta", "Time left", 80),
             ("added", "Added", 120)]
 
-    def __init__(self, mgr: Manager, initial_urls=()):
+    def __init__(self, mgr: Manager, initial_urls=(), hidden=False):
         enable_dpi()
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(installer.APP_ID)
+        except Exception:                            # noqa: BLE001
+            pass
         self.mgr = mgr
         self.root = tk.Tk()
+        if hidden:
+            self.root.withdraw()
         self.root.title(f"Xload {__version__}")
-        self.root.geometry("1100x620")
+        self.ui_scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
+        w = min(int(1150 * self.ui_scale), int(self.root.winfo_screenwidth() * 0.9))
+        h = min(int(620 * self.ui_scale), int(self.root.winfo_screenheight() * 0.85))
+        self.root.geometry(f"{w}x{h}")
         self.root.minsize(800, 420)
         try:
-            self.root.iconbitmap(default=str(app_root() / "assets" / "xload.ico"))
+            self.root.iconbitmap(default=str(installer.resource("assets", "xload.ico")))
         except tk.TclError:
             pass
         style = ttk.Style()
@@ -594,11 +756,39 @@ class App:
         self._last_clip = ""
         self._build()
         self.server = start_server(mgr, mgr.settings["browser_port"])
-        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.dialogs = {}
+        self._was_running = set()
+        self.tray = Tray(self)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(300, self.poll)
         self.root.after(1500, self.watch_clipboard)
         for u in initial_urls:
             self.root.after(500, lambda u=u: AddDialog(self, u))
+
+    def ui(self, fn):
+        """Run fn on the Tk thread (safe to call from any thread)."""
+        self.mgr.events.put(("ui", fn))
+
+    def show(self):
+        self.root.deiconify()
+        self.root.state("normal")
+        try:
+            ctypes.windll.user32.ShowWindow(int(self.root.wm_frame(), 16), 9)   # SW_RESTORE
+        except Exception:                            # noqa: BLE001
+            pass
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.after(200, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def on_close(self):
+        if self.mgr.settings["close_to_tray"] and self.tray.icon:
+            self.root.withdraw()
+            if not getattr(self, "_tray_hint", False):
+                self._tray_hint = True
+                self.tray.notify("Xload is still running in the tray. Right-click the icon to exit.")
+        else:
+            self.quit()
 
     # ------------------------------------------------------------- layout
     def _build(self):
@@ -635,6 +825,11 @@ class App:
         menu.add_cascade(label="Queue", menu=m)
         menu.add_command(label="Options", command=lambda: OptionsDialog(self))
         m = tk.Menu(menu, tearoff=0)
+        if installer.frozen():
+            if installer.running_installed():
+                m.add_command(label="Uninstall Xload...", command=self.do_uninstall)
+            else:
+                m.add_command(label="Install Xload on this PC...", command=self.do_install)
         m.add_command(label="About Xload", command=self.about)
         menu.add_cascade(label="Help", menu=m)
         r.config(menu=menu)
@@ -665,7 +860,8 @@ class App:
         self.tree = ttk.Treeview(right, columns=[c[0] for c in self.COLS], show="headings")
         for key, label, width in self.COLS:
             self.tree.heading(key, text=label, command=lambda k=key: self._sort(k))
-            self.tree.column(key, width=width, anchor="w" if key == "name" else "center")
+            self.tree.column(key, width=int(width * self.ui_scale), stretch=key == "name",
+                             anchor="w" if key == "name" else "center")
         sb = ttk.Scrollbar(right, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -729,7 +925,7 @@ class App:
                 continue
             out.append(d)
         key = {"name": lambda d: d.filename.lower(), "size": lambda d: d.size,
-               "progress": lambda d: d.progress, "status": lambda d: d.status,
+               "progress": lambda d: d.progress, "done": lambda d: d.downloaded, "status": lambda d: d.status,
                "speed": lambda d: d.speed, "eta": lambda d: d.eta or 0,
                "added": lambda d: d.added}[self.sort_col]
         return sorted(out, key=key, reverse=self.sort_rev)
@@ -757,7 +953,11 @@ class App:
                 status = "Error"
             tag = {COMPLETE: "done", ERROR: "err", DOWNLOADING: "run"}.get(d.status, "")
             self.tree.item(d.id, tags=(tag,), values=(
-                d.filename, human_size(d.size), f"{d.progress:.1f}%", status,
+                d.filename, human_size(d.size),
+                human_size(d.size) if d.status == COMPLETE else (
+                    f"{human_size(d.downloaded)} / {human_size(d.size)}" if d.size > 0
+                    else human_size(d.downloaded)),
+                f"{d.progress:.1f}%", status,
                 f"{human_size(d.speed)}/s" if d.running and d.speed else "",
                 human_time(d.eta) if d.running else "",
                 time.strftime("%d %b %Y %H:%M", time.localtime(d.added))))
@@ -829,7 +1029,15 @@ class App:
 
     def properties(self):
         for d in self.selected()[:3]:
-            PropertiesDialog(self, d)
+            self.open_progress(d)
+
+    def open_progress(self, d):
+        dlg = self.dialogs.get(d.id)
+        if dlg and dlg.winfo_exists():
+            dlg.deiconify()
+            dlg.lift()
+        else:
+            ProgressDialog(self, d)
 
     def on_double(self):
         sel = self.selected()
@@ -922,6 +1130,20 @@ class App:
             threading.Thread(target=work, daemon=True).start()
         ttk.Button(f, text="Download", command=go).grid(row=3, column=1, sticky="e", pady=6)
 
+    def do_install(self):
+        try:
+            exe = installer.install(desktop=True)
+        except Exception as e:                       # noqa: BLE001
+            messagebox.showerror("Xload", f"Install failed: {e}")
+            return
+        if messagebox.askyesno("Xload", "Xload is installed. Close this copy and open the installed one?"):
+            self.quit(confirm=True)
+            subprocess.Popen([str(exe)])
+
+    def do_uninstall(self):
+        subprocess.Popen([str(installer.INSTALLED_EXE), "--uninstall"])
+        self.quit(confirm=True)
+
     def about(self):
         messagebox.showinfo("About Xload", f"Xload {__version__}\n\nFast download manager for Windows 11: "
                             "many connections per file, pause and resume, queue, scheduler, "
@@ -932,9 +1154,21 @@ class App:
         try:
             while True:
                 kind, data = self.mgr.events.get_nowait()
+                if kind == "ui":
+                    data()
+                    continue
+                if kind == "show":
+                    self.show()
+                    continue
                 if kind == "add":
                     items = data
-                    if len(items) == 1:
+                    if not self.mgr.settings["browser_confirm"]:
+                        for i in items:
+                            self.mgr.add(i["url"], filename=i.get("filename") or None,
+                                         referer=i.get("referer", ""), cookies=i.get("cookies", ""))
+                        self.tray.notify(f"Started {len(items)} download(s) from the browser.")
+                        self.refresh(force=True)
+                    elif len(items) == 1:
                         i = items[0]
                         AddDialog(self, i["url"], i.get("referer", ""), i.get("cookies", ""),
                                   i.get("filename", ""))
@@ -952,13 +1186,24 @@ class App:
                     return
         except Exception:                            # noqa: BLE001 (queue.Empty)
             pass
+        running = {d.id for d in self.mgr.downloads if d.running}
+        if self.mgr.settings["show_progress_window"] and self.root.state() != "withdrawn":
+            for d in self.mgr.downloads:
+                if (d.id in running and d.id not in self._was_running
+                        and not getattr(d, "from_queue", False) and d.id not in self.dialogs):
+                    self.open_progress(d)
+        self._was_running = running
         self.refresh()
-        self.root.after(700, self.poll)
+        self.root.after(400, self.poll)
 
     def _finished(self, d):
         if d.status == ERROR:
             self.v_status.set(f"Failed: {d.filename}: {d.error}")
+            if self.mgr.settings["notify"]:
+                self.tray.notify(f"{d.filename}: {d.error}", "Download failed")
             return
+        if self.mgr.settings["notify"]:
+            self.tray.notify(f"{d.filename} ({human_size(d.size)})", "Download complete")
         if not self.mgr.settings["show_complete_dialog"] or getattr(d, "from_queue", False):
             return
         win = tk.Toplevel(self.root)
@@ -999,6 +1244,7 @@ class App:
             if not messagebox.askyesno("Xload", "Downloads are running. Pause them and exit?\n"
                                                 "They will resume from the same point next time."):
                 return
+        self.tray.stop()
         if self.server:
             self.server.shutdown()
         self.mgr.shutdown()
@@ -1008,17 +1254,63 @@ class App:
         self.root.mainloop()
 
 
+def ask_install(root=None):
+    """Offer to install when the exe runs from Downloads or another folder. Returns True if relaunched."""
+    win = tk.Tk()
+    win.withdraw()
+    try:
+        win.iconbitmap(default=str(installer.resource("assets", "xload.ico")))
+    except tk.TclError:
+        pass
+    ans = messagebox.askyesnocancel(
+        "Install Xload",
+        "Install Xload on this PC?\n\n"
+        "It adds Xload to the Start menu and the desktop, and to Settings > Apps.\n"
+        "No admin rights are needed.\n\n"
+        "Yes: install and open\nNo: just run it from here this time", parent=win)
+    if ans is None:
+        win.destroy()
+        sys.exit(0)
+    if ans:
+        try:
+            exe = installer.install(desktop=True)
+            win.destroy()
+            subprocess.Popen([str(exe)], close_fds=True)
+            return True
+        except Exception as e:                       # noqa: BLE001
+            messagebox.showerror("Xload", f"Install failed: {e}", parent=win)
+    win.destroy()
+    return False
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if "--uninstall" in argv:
+        win = tk.Tk()
+        win.withdraw()
+        if messagebox.askyesno("Uninstall Xload", "Remove Xload from this PC?", parent=win):
+            keep = messagebox.askyesno("Uninstall Xload", "Keep your download list and settings?", parent=win)
+            installer.uninstall(remove_data=not keep)
+            messagebox.showinfo("Xload", "Xload was removed.", parent=win)
+        win.destroy()
+        return
+    if "--install" in argv and installer.frozen():
+        subprocess.Popen([str(installer.install(desktop="--no-desktop" not in argv))])
+        return
     urls = [a for a in argv if URL_RE.match(a)]
-    # single instance: if Xload already runs, hand the links over and stop
+    # single instance: if Xload already runs, hand the links over (or show it) and stop
     port = Settings()["browser_port"]
     try:
         if requests.get(f"http://127.0.0.1:{port}/ping", timeout=0.6).json().get("app") == "Xload":
             if urls:
                 requests.post(f"http://127.0.0.1:{port}/add", json={"items": [{"url": u} for u in urls]},
                               headers={"X-Xload": "1"}, timeout=3)
+            else:
+                requests.post(f"http://127.0.0.1:{port}/show", json={}, headers={"X-Xload": "1"}, timeout=3)
             return
     except (requests.RequestException, ValueError):
         pass
-    App(Manager(), urls).run()
+    if (installer.frozen() and not installer.running_installed() and not installer.is_installed()
+            and "--portable" not in argv and ask_install()):
+        return
+    App(Manager(), urls, hidden="--tray" in argv).run()

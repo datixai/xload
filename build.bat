@@ -1,9 +1,10 @@
 @echo off
-rem Builds a single Xload.exe in the dist folder (needs Python 3.10+).
+rem Builds dist\Xload.exe (needs Python 3.10+). The exe installs itself on first run.
 cd /d "%~dp0"
 python -m pip install -q -r requirements.txt pyinstaller
-python -m PyInstaller --noconfirm --onefile --windowed --name Xload --icon assets\xload.ico ^
-  --add-data "assets;assets" Xload.pyw
-xcopy /e /i /y extension dist\extension >nul
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name Xload ^
+  --icon assets\xload.ico --version-file version_info.txt ^
+  --add-data "assets;assets" --add-data "extension;extension" ^
+  --hidden-import pystray._win32 Xload.pyw
 echo.
-echo Done: dist\Xload.exe  (keep the extension folder next to it)
+echo Done: dist\Xload.exe

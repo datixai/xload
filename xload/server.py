@@ -32,8 +32,11 @@ def start_server(manager, port):
             self._reply(403, {"ok": False})
 
         def do_POST(self):
-            if self.path != "/add" or self.headers.get("X-Xload") != "1":
+            if self.headers.get("X-Xload") != "1" or self.path not in ("/add", "/show"):
                 return self._reply(403, {"ok": False})
+            if self.path == "/show":
+                manager.events.put(("show", None))
+                return self._reply(200, {"ok": True})
             try:
                 n = min(int(self.headers.get("Content-Length", 0)), 1_000_000)
                 data = json.loads(self.rfile.read(n) or b"{}")

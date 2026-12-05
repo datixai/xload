@@ -108,12 +108,14 @@ def human_time(sec):
 
 
 class Segment:
-    __slots__ = ("start", "end", "pos", "active")
+    __slots__ = ("start", "end", "pos", "active", "state", "conn_no")
 
     def __init__(self, start, end, pos=None):
         self.start, self.end = start, end            # end is inclusive, None = unknown
         self.pos = start if pos is None else pos     # next byte to write
         self.active = False
+        self.state = "Waiting"
+        self.conn_no = 0                             # which connection works on it (1..n)
 
     @property
     def done(self):
@@ -263,6 +265,14 @@ class Download:
         s = session or self._session()
         r = s.get(self.url, headers={"Range": "bytes=0-0"}, stream=True,
                   timeout=self._timeout(), allow_redirects=True)
+        if r.status_code == 403 and s.headers.get("Referer"):
+            # some sites block a referer from another site (hotlink protection): try once without it
+            r.close()
+            s.headers.pop("Referer", None)
+            r = s.get(self.url, headers={"Range": "bytes=0-0"}, stream=True,
+                      timeout=self._timeout(), allow_redirects=True)
+            if r.status_code < 400:
+                self.referer = ""
         try:
             if r.status_code in FATAL_CODES or r.status_code >= 500:
                 raise RuntimeError(f"Server answered HTTP {r.status_code}")
@@ -287,6 +297,21 @@ class Download:
         finally:
             r.close()
 
+    def _probe_with_retry(self, session):
+        attempts = 0
+        while True:
+            try:
+                ctype = self.probe(session)
+                self.error = ""
+                return ctype
+            except requests.RequestException as e:
+                attempts += 1
+                if attempts > self._retries():
+                    raise
+                self.error = f"Connecting failed, retry {attempts}: {type(e).__name__}"
+                if self._stop.wait(min(2 ** attempts, 30)):
+                    return None
+
     # ------------------------------------------------------------- main loop
     def _plan(self):
         n = max(1, int(self.connections))
@@ -306,7 +331,11 @@ class Download:
         try:
             fresh = not self.segments
             if fresh or not self.resumable:
-                self.probe(session)
+                self._probe_with_retry(session)
+                if self._stop.is_set():
+                    if self.status == DOWNLOADING:
+                        self.status = PAUSED
+                    return
                 Path(self.folder).mkdir(parents=True, exist_ok=True)
                 if fresh:
                     p = unique_path(self.path)
@@ -333,6 +362,8 @@ class Download:
                             if sum(1 for x in self.segments if x.active) >= self.connections:
                                 break
                             s.active = True
+                            used = {x.conn_no for x in self.segments if x.active and x is not s}
+                            s.conn_no = next(i for i in range(1, 999) if i not in used)
                             t = threading.Thread(target=self._worker, args=(session, s), daemon=True)
                             workers.append(t)
                             t.start()
@@ -386,6 +417,8 @@ class Download:
 
     def _split(self):
         """Dynamic segmentation: give the second half of the biggest remainder to a new connection."""
+        if any(not s.active and not s.done for s in self.segments):
+            return                                   # parts still waiting for a connection
         best = max((s for s in self.segments if s.active and s.end is not None),
                    key=lambda s: s.remaining(), default=None)
         if not best or best.remaining() < 2 * MIN_SPLIT:
@@ -411,8 +444,20 @@ class Download:
                 except _Fatal as e:
                     self._fatal = e
                     return
+                except _TooMany:
+                    with self._lock:
+                        others = sum(1 for x in self.segments if x.active and x is not seg)
+                        if others:
+                            # the server limits connections per user: work with fewer
+                            self.connections = max(1, min(self.connections, others))
+                            seg.state = "Waiting (server allows fewer connections)"
+                            return
+                    attempts += 1
+                    seg.state = f"Retry {attempts}: server busy (HTTP 429)"
+                    self._stop.wait(min(2 ** attempts, 30))
                 except Exception as e:               # noqa: BLE001
                     attempts += 1
+                    seg.state = f"Retry {attempts}: {str(e)[:60]}"
                     if attempts > self._retries():
                         self._fatal = RuntimeError(f"Failed after {attempts - 1} retries: {e}")
                         return
@@ -420,6 +465,12 @@ class Download:
         finally:
             with self._lock:
                 seg.active = False
+                if seg.done:
+                    seg.state = "Complete"
+                elif self._fatal:
+                    seg.state = "Failed"
+                elif self._stop.is_set():
+                    seg.state = "Paused"
 
     def _fetch(self, session, seg):
         """Download one range. Returns True if bytes arrived, None when an unknown-size stream ends."""
@@ -428,10 +479,14 @@ class Download:
             headers["Range"] = f"bytes={seg.pos}-" + ("" if seg.end is None else str(seg.end))
         elif seg.pos != 0:
             seg.pos = 0                              # cannot resume: start this file again
+        seg.state = "Connecting..."
         r = session.get(self.url, headers=headers, stream=True, timeout=self._timeout())
+        seg.state = "Receiving data..."
         try:
             if r.status_code in FATAL_CODES:
                 raise _Fatal(f"Server answered HTTP {r.status_code} (link may have expired)")
+            if r.status_code in (429, 503):
+                raise _TooMany()
             if r.status_code >= 400:
                 raise ConnectionError(f"HTTP {r.status_code}")
             if self.resumable and r.status_code != 206:
@@ -491,4 +546,8 @@ class Download:
 
 
 class _Fatal(Exception):
+    pass
+
+
+class _TooMany(Exception):
     pass

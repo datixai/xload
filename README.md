@@ -6,11 +6,17 @@ Xload is a fast, free download manager for Windows 11, built for slow and unstab
 
 **Developed by Datix AI**
 
+![Progress window: 8 connections downloading their own parts at the same time](docs/screenshots/progress-window.png)
+
+![Main window with live downloaded / total for every file](docs/screenshots/main-window.png)
+
 ## Features
 
 | Area | What Xload does |
 |---|---|
 | Speed | Up to 32 connections per file, with dynamic segmentation: when one connection finishes, the biggest remaining part is split again so no connection sits idle |
+| Live progress | Main list shows downloaded / total, progress, speed and time left for every file. Each download has its own progress window with a table of every connection (its part, downloaded amount, speed, status) and a colour map of the parts |
+| Server limits | If a server allows fewer connections (HTTP 429), Xload drops to the number it allows and keeps going |
 | Resume | Pause and resume any time. Progress is saved to disk, so downloads survive app crashes, power cuts and restarts |
 | Broken links | Automatic retries with back-off when the connection drops. "Update address" replaces an expired link without losing progress |
 | Queue | Download later, start or stop the queue, limit how many files run at once |
@@ -23,11 +29,14 @@ Xload is a fast, free download manager for Windows 11, built for slow and unstab
 | Site grabber | Scan a web page and pick the files you want from every link on it |
 | Video grabber | Download videos from pages using the free yt-dlp tool, if it is installed |
 | Checksum | Check the finished file against an MD5 or SHA-256 hash |
+| Proper Windows app | Installs itself per user (no admin): Start menu and desktop shortcuts, entry in Settings > Apps with uninstall, tray icon with menu, Windows notifications, optional start with Windows |
 | Extras | Login (HTTP auth), cookies, referer, proxy, custom user agent, import and export of link lists, segment map per download, single instance with command line links |
 
 ## Install and run
 
-You need Python 3.10 or newer (Windows 11).
+**Easy way:** download `Xload.exe` (or build it, see below) and double-click it. It asks to install itself for your user (no admin needed), then adds Xload to the Start menu, the desktop and Settings > Apps. Uninstall from Settings > Apps like any other app.
+
+**From source** (Python 3.10 or newer):
 
 ```powershell
 git clone https://github.com/datixai/xload.git
@@ -36,17 +45,15 @@ python -m pip install -r requirements.txt
 pythonw -m xload
 ```
 
-Or double-click `run.bat`.
+### Build the .exe
 
-### Build an .exe
-
-Double-click `build.bat`. It creates `dist\Xload.exe` and copies the browser extension next to it.
+Double-click `build.bat`. It creates `dist\Xload.exe` with the icon, version details and browser extension inside it.
 
 ### Add the browser extension
 
 1. Open `chrome://extensions` (or `edge://extensions`).
 2. Turn on **Developer mode**.
-3. Click **Load unpacked** and choose the `extension` folder.
+3. Click **Load unpacked** and choose the extension folder. After installing it is `%LOCALAPPDATA%\Programs\Xload\extension` (Options > Browser has buttons to open or copy this path).
 
 While Xload is running, browser downloads go to Xload. When Xload is closed, the browser downloads normally. You can switch the takeover off in the extension popup.
 
@@ -77,6 +84,7 @@ xload/
   server.py    local bridge (127.0.0.1 only) for the browser extension
   gui.py       Windows interface (tkinter)
   config.py    settings and file categories
+  install.py   per-user install, shortcuts, uninstall, start with Windows
 extension/     Chrome and Edge extension (Manifest V3)
 assets/        icons
 ```

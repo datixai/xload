@@ -5,8 +5,9 @@ Context file for Claude on any PC. Read this first. Update "Status", "Next steps
 ## What the project is
 Xload is Datix AI's own download manager for Windows 11, with the main features of classic download managers (multi-connection segmented downloads, resume, queue, scheduler, speed limit, browser and clipboard capture, site grabber, batch download). Made because internet in AJK is slow and unstable. Own product, not a client project. Repo: github.com/datixai/xload.
 
-## Status (2026-12-05)
-- Done: engine (segments, dynamic splitting, resume, retries, limiter, checksum), manager (queue, scheduler, shutdown actions), local bridge on 127.0.0.1:9614, tkinter GUI with all dialogs, Chrome/Edge MV3 extension, icons, README, run.bat, build.bat.
+## Status (2026-12-06)
+- Done (06 Dec): Xload.exe build with icon, version info, bundled extension; self-install per user (Start menu, desktop, Settings > Apps, uninstall); tray icon with notifications; start with Windows option; live progress window with per-connection table; downloaded/total column; drop connections on HTTP 429; retry first connection; referer fallback on 403. Tested in Chrome 158 and Edge 158.
+- Done (05 Dec): engine (segments, dynamic splitting, resume, retries, limiter, checksum), manager (queue, scheduler, shutdown actions), local bridge on 127.0.0.1:9614, tkinter GUI with all dialogs, Chrome/Edge MV3 extension, icons, README, run.bat, build.bat.
 - In progress: nothing.
 - Waiting on: owner to try it daily and report problems.
 
@@ -27,19 +28,20 @@ run.bat, build.bat
 
 ## How to set up and run
 - `python -m pip install -r requirements.txt` then `pythonw -m xload` (or run.bat).
-- Build exe: build.bat -> dist\Xload.exe.
+- Build exe: build.bat -> dist\Xload.exe (36 MB). Running it offers per-user install to %LOCALAPPDATA%\Programs\Xload. `Xload.exe --install`, `--uninstall`, `--tray`, `--portable` also work.
+- Browser tests: puppeteer-core with pipe:true and enableExtensions loads the unpacked extension into Chrome/Edge in a temp profile (the --load-extension switch no longer works in Chrome).
 - Data: %APPDATA%\Xload (settings.json, downloads.json).
 
 ## Known problems / risks
-- No system tray icon yet (closing the window exits after asking).
+- Chrome 137+ does not allow loading an unpacked extension from the command line; users load it once from chrome://extensions (Load unpacked). Store publishing would remove this step.
+- Browsers show pdf, mp3 and mp4 inside the tab instead of downloading them, so automatic capture does not see those; the right-click menu ('Download this media with Xload') covers them.
 - Video grabber needs yt-dlp; formats that need merging (separate audio and video) are not supported, it uses single-file formats.
 - HTTP login passwords given in the Add dialog are stored in plain text in %APPDATA%\Xload\downloads.json (so resume works after restart). Could move to Windows DPAPI later.
 - Servers that do not allow ranges download over one connection and restart from zero on resume.
 
 ## Next steps
-1. System tray icon and minimize to tray.
-2. Release workflow that builds Xload.exe on GitHub Releases.
-3. Optional: publish the extension to the Edge/Chrome stores.
+1. Release workflow that builds Xload.exe on GitHub Releases.
+2. Optional: publish the extension to the Edge/Chrome stores.
 
 ## Rules for this project
 - No em or en dashes anywhere.
@@ -49,3 +51,4 @@ run.bat, build.bat
 
 ## Progress log
 - 2026-12-05: Project created. Full first version built and tested (10 MB file, 8 connections, pause and resume, checksum matched). Pushed to github.com/datixai/xload (private).
+- 2026-12-06: Made it a proper app (exe, self-installer, tray, version info). Tested browser capture in Chrome 158 and Edge 158 (exe, msi, 7z, dat caught automatically; right-click on links and playing media works). Added live progress window per download with per-connection table, downloaded/total column, HTTP 429 connection backoff, first-connection retries.

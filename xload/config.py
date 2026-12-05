@@ -35,6 +35,10 @@ DEFAULTS = {
     "monitor_clipboard": True,
     "clipboard_exts": "zip rar 7z exe msi iso mp4 mkv mp3 pdf apk avi mov",
     "browser_port": 9614,
+    "browser_confirm": True,       # show the Add dialog for links sent by the browser
+    "close_to_tray": True,
+    "notify": True,
+    "show_progress_window": True,
     "start_immediately": True,
     "show_complete_dialog": True,
     "verify_ssl": True,

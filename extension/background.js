@@ -39,7 +39,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: "xload-media", title: "Download this media with Xload", contexts: ["video", "audio", "image"] });
 });
 
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+async function onMenuClick(info, tab) {
   const url = info.linkUrl || info.srcUrl;
   if (!url || !/^https?:/i.test(url)) return;
   const { port } = await cfg();
@@ -48,7 +48,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
   await sendToXload([{ url, referer: (tab && tab.url) || "" }]);
-});
+}
+chrome.contextMenus.onClicked.addListener(onMenuClick);
 
 // Take over normal browser downloads while Xload is running.
 chrome.downloads.onCreated.addListener(async (item) => {
