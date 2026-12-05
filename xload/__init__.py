@@ -1,4 +1,5 @@
-"""Xload: a fast multi-connection download manager for Windows 11. Developed by Datix AI."""
-__version__ = "1.0.0"
+"""Xload: a free, open source, multi-connection download manager. Developed by Datix AI."""
+__version__ = "1.1.0"
 CREDIT = "Developed by Datix AI"
+WEBSITE = "https://datixai.com"
 REPO_URL = "https://github.com/datixai/xload"

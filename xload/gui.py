@@ -14,8 +14,9 @@ from urllib.parse import urljoin
 
 import requests
 
-from . import __version__, CREDIT, REPO_URL
+from . import __version__, CREDIT, REPO_URL, WEBSITE
 from . import install as installer
+from . import osutil
 from .config import CATEGORIES, Settings
 from .engine import (COMPLETE, DOWNLOADING, ERROR, PAUSED, QUEUED, STOPPED, VERIFYING, Download,
                      human_size, human_time, name_from_url)
@@ -35,16 +36,33 @@ def enable_dpi():
 
 def open_path(path):
     try:
-        os.startfile(path)                           # noqa: S606 (Windows only)
+        osutil.open_path(path)
     except OSError as e:
         messagebox.showerror("Xload", str(e))
 
 
 def show_in_folder(path):
-    if os.path.exists(path):
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
-    else:
-        open_path(os.path.dirname(path))
+    osutil.show_in_folder(path)
+
+
+def credit_link(parent, **style):
+    """'Developed by Datix AI' that opens the Datix AI website when clicked."""
+    lbl = ttk.Label(parent, text=CREDIT, cursor="hand2", **({"foreground": "#2b6cb0"} | style))
+    lbl.bind("<Button-1>", lambda _e: webbrowser.open(WEBSITE))
+    return lbl
+
+
+def set_app_icon(win):
+    """Window and taskbar icon on every OS."""
+    try:
+        if osutil.IS_WIN:
+            win.iconbitmap(default=str(installer.resource("assets", "xload.ico")))
+        else:
+            img = tk.PhotoImage(file=str(installer.resource("assets", "xload.png")))
+            win.iconphoto(True, img)
+            win._xload_icon = img                    # keep a reference
+    except tk.TclError:
+        pass
 
 
 def expand_batch(pattern):
@@ -512,7 +530,7 @@ class OptionsDialog(tk.Toplevel):
         self.v_auto = tk.BooleanVar(value=installer.autostart_enabled())
         cb = ttk.Checkbutton(g, text="Start Xload with Windows (in the tray)", variable=self.v_auto)
         cb.grid(row=7, column=0, columnspan=3, sticky="w", **pad)
-        if not installer.frozen():
+        if not installer.can_autostart():
             cb.state(["disabled"])
 
         c = ttk.Frame(nb, padding=8)
@@ -547,10 +565,12 @@ class OptionsDialog(tk.Toplevel):
         ttk.Label(br, text="Local port for the browser extension").grid(row=0, column=0, sticky="w", **pad)
         ttk.Spinbox(br, from_=1024, to=65000, textvariable=self.v_port, width=8).grid(row=0, column=1, sticky="w", **pad)
         ttk.Label(br, justify="left", text=(
-            "To catch downloads from Chrome or Edge:\n"
-            "1. Open chrome://extensions (or edge://extensions)\n"
+            "Chrome, Edge, Brave, Opera, Vivaldi:\n"
+            "1. Open the extensions page (buttons below)\n"
             "2. Turn on Developer mode\n"
-            "3. Click 'Load unpacked' and choose the 'extension' folder of Xload\n\n"
+            "3. Click 'Load unpacked' and choose the Xload extension folder\n\n"
+            "Firefox: open about:debugging, This Firefox, Load Temporary Add-on,\n"
+            "and pick manifest.json in the extension folder.\n\n"
             "Then right-click any link and pick 'Download with Xload', or let the\n"
             "extension take over normal browser downloads automatically.")).grid(
             row=1, column=0, columnspan=2, sticky="w", **pad)
@@ -561,10 +581,8 @@ class OptionsDialog(tk.Toplevel):
         bb.grid(row=3, column=0, columnspan=2, sticky="w", **pad)
         ttk.Button(bb, text="Open extension folder", command=self.open_ext).pack(side="left", padx=(0, 4))
         ttk.Button(bb, text="Copy folder path", command=self.copy_ext).pack(side="left", padx=4)
-        ttk.Button(bb, text="Chrome extensions page",
-                   command=lambda: self.open_browser("chrome", "chrome://extensions")).pack(side="left", padx=4)
-        ttk.Button(bb, text="Edge extensions page",
-                   command=lambda: self.open_browser("msedge", "edge://extensions")).pack(side="left", padx=4)
+        for label in osutil.BROWSERS:
+            ttk.Button(bb, text=label, command=lambda l=label: self.open_browser(l)).pack(side="left", padx=4)
 
         b = ttk.Frame(self, padding=8)
         b.pack(anchor="e")
@@ -578,11 +596,10 @@ class OptionsDialog(tk.Toplevel):
         self.clipboard_clear()
         self.clipboard_append(str(installer.extension_dir()))
 
-    def open_browser(self, exe, page):
-        try:
-            subprocess.Popen(["cmd", "/c", "start", "", exe, page], creationflags=installer.NO_WINDOW)
-        except OSError as e:
-            messagebox.showerror("Xload", str(e), parent=self)
+    def open_browser(self, label):
+        if not osutil.open_extensions_page(label):
+            messagebox.showinfo("Xload", f"Could not start {label}. Open its extensions page by hand.",
+                                parent=self)
 
     def browse(self):
         d = filedialog.askdirectory(parent=self, initialdir=self.v_dir.get())
@@ -601,7 +618,7 @@ class OptionsDialog(tk.Toplevel):
             st["notify"] = self.v_notify.get()
             st["show_progress_window"] = self.v_prog.get()
             st["browser_confirm"] = self.v_confirm.get()
-            if installer.frozen() and self.v_auto.get() != installer.autostart_enabled():
+            if installer.can_autostart() and self.v_auto.get() != installer.autostart_enabled():
                 installer.set_autostart(self.v_auto.get())
             st["connections"] = max(1, min(32, int(self.v_conn.get())))
             st["max_active"] = max(1, int(self.v_act.get()))
@@ -679,10 +696,12 @@ class Tray:
     def __init__(self, app):
         self.app = app
         self.icon = None
+        if osutil.IS_MAC:
+            return
         try:
             import pystray
             from PIL import Image
-        except ImportError:
+        except Exception:                            # noqa: BLE001 (missing, or no tray on this desktop)
             return
         ui = app.ui
         mgr = app.mgr
@@ -695,6 +714,7 @@ class Tray:
             pystray.MenuItem("Start queue", lambda: ui(mgr.start_queue)),
             pystray.MenuItem("Stop queue", lambda: ui(mgr.stop_queue)),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(CREDIT, lambda: webbrowser.open(WEBSITE)),
             pystray.MenuItem("Exit", lambda: ui(lambda: app.quit(confirm=False))),
         )
         try:
@@ -743,13 +763,12 @@ class App:
         h = min(int(620 * self.ui_scale), int(self.root.winfo_screenheight() * 0.85))
         self.root.geometry(f"{w}x{h}")
         self.root.minsize(800, 420)
-        try:
-            self.root.iconbitmap(default=str(installer.resource("assets", "xload.ico")))
-        except tk.TclError:
-            pass
+        set_app_icon(self.root)
         style = ttk.Style()
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
+        for theme in ("vista", "aqua", "clam"):          # native look on Windows and macOS
+            if theme in style.theme_names():
+                style.theme_use(theme)
+                break
         style.configure("Treeview", rowheight=26)
         style.configure("Tool.TButton", padding=(10, 6))
         self.filter = "All downloads"
@@ -826,7 +845,7 @@ class App:
         menu.add_cascade(label="Queue", menu=m)
         menu.add_command(label="Options", command=lambda: OptionsDialog(self))
         m = tk.Menu(menu, tearoff=0)
-        if installer.frozen():
+        if installer.frozen() and osutil.IS_WIN:
             if installer.running_installed():
                 m.add_command(label="Uninstall Xload...", command=self.do_uninstall)
             else:
@@ -874,6 +893,8 @@ class App:
         self.tree.bind("<Button-3>", self._popup)
         self.tree.bind("<Delete>", lambda _e: self.delete())
         r.bind_all("<Control-n>", lambda _e: self.add_url())
+        if osutil.IS_MAC:
+            r.bind_all("<Command-n>", lambda _e: self.add_url())
 
         self.ctx = tk.Menu(r, tearoff=0)
         for label, cmd in [("Open", self.open_file), ("Open folder", self.open_folder),
@@ -887,7 +908,7 @@ class App:
         st.pack(fill="x")
         self.v_status = tk.StringVar()
         ttk.Label(st, textvariable=self.v_status).pack(side="left")
-        ttk.Label(st, text=CREDIT, foreground="#888").pack(side="right", padx=10)
+        credit_link(st, foreground="#2b6cb0").pack(side="right", padx=10)
         self.v_limit = tk.StringVar()
         box = ttk.Combobox(st, textvariable=self.v_limit, width=12, values=[
             "Unlimited", "50 KB/s", "100 KB/s", "250 KB/s", "500 KB/s", "1000 KB/s", "2000 KB/s"])
@@ -1146,9 +1167,30 @@ class App:
         self.quit(confirm=True)
 
     def about(self):
-        messagebox.showinfo("About Xload", f"Xload {__version__}\n\nFast download manager for Windows 11: "
-                            "many connections per file, pause and resume, queue, scheduler, "
-                            f"speed limit, browser and clipboard capture.\n\n{CREDIT}\n{REPO_URL}")
+        win = tk.Toplevel(self.root)
+        win.title("About Xload")
+        win.transient(self.root)
+        win.resizable(False, False)
+        f = ttk.Frame(win, padding=18)
+        f.pack()
+        try:
+            img = tk.PhotoImage(file=str(installer.resource("assets", "xload.png"))).subsample(4)
+            lbl = ttk.Label(f, image=img)
+            lbl.image = img
+            lbl.pack()
+        except tk.TclError:
+            pass
+        ttk.Label(f, text=f"Xload {__version__}", font=("Segoe UI", 14, "bold")).pack(pady=(6, 2))
+        ttk.Label(f, justify="center", text=(
+            "Free and open source download manager.\n"
+            "Many connections per file, pause and resume, queue, scheduler,\n"
+            "speed limit, browser and clipboard capture.\n"
+            "No ads, no pop-ups, no tracking.")).pack(pady=4)
+        credit_link(f, font=("Segoe UI", 11, "bold underline")).pack(pady=(8, 2))
+        src = ttk.Label(f, text="Source code on GitHub", foreground="#2b6cb0", cursor="hand2")
+        src.pack()
+        src.bind("<Button-1>", lambda _e: webbrowser.open(REPO_URL))
+        ttk.Button(f, text="Close", command=win.destroy).pack(pady=(12, 0))
 
     # ----------------------------------------------------------- background
     def poll(self):
@@ -1259,10 +1301,7 @@ def ask_install(root=None):
     """Offer to install when the exe runs from Downloads or another folder. Returns True if relaunched."""
     win = tk.Tk()
     win.withdraw()
-    try:
-        win.iconbitmap(default=str(installer.resource("assets", "xload.ico")))
-    except tk.TclError:
-        pass
+    set_app_icon(win)
     ans = messagebox.askyesnocancel(
         "Install Xload",
         "Install Xload on this PC?\n\n"
@@ -1286,7 +1325,7 @@ def ask_install(root=None):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if "--uninstall" in argv:
+    if "--uninstall" in argv and osutil.IS_WIN:
         win = tk.Tk()
         win.withdraw()
         if messagebox.askyesno("Uninstall Xload", "Remove Xload from this PC?", parent=win):
@@ -1295,7 +1334,7 @@ def main(argv=None):
             messagebox.showinfo("Xload", "Xload was removed.", parent=win)
         win.destroy()
         return
-    if "--install" in argv and installer.frozen():
+    if "--install" in argv and installer.frozen() and osutil.IS_WIN:
         subprocess.Popen([str(installer.install(desktop="--no-desktop" not in argv))])
         return
     urls = [a for a in argv if URL_RE.match(a)]
@@ -1311,7 +1350,8 @@ def main(argv=None):
             return
     except (requests.RequestException, ValueError):
         pass
-    if (installer.frozen() and not installer.running_installed() and not installer.is_installed()
+    if (osutil.IS_WIN and installer.frozen() and not installer.running_installed()
+            and not installer.is_installed()
             and "--portable" not in argv and ask_install()):
         return
     App(Manager(), urls, hidden="--tray" in argv).run()

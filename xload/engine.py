@@ -134,7 +134,7 @@ def _set_sparse(f):
 def filesystem_of(folder):
     """Return the file system name of the drive holding folder, e.g. NTFS, exFAT, FAT32."""
     if os.name != "nt":
-        return ""
+        return _unix_filesystem_of(folder)
     try:
         import ctypes
         root = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
@@ -143,6 +143,34 @@ def filesystem_of(folder):
         return name.value if ok else ""
     except Exception:                                # noqa: BLE001
         return ""
+
+
+def _unix_filesystem_of(folder):
+    """macOS and Linux: find the mount that holds folder and report FAT drives as FAT32."""
+    import subprocess
+    path = os.path.realpath(folder)
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    mounts = []
+    try:
+        if os.path.exists("/proc/mounts"):
+            with open("/proc/mounts") as f:
+                for line in f:
+                    parts = line.split()
+                    mounts.append((parts[1].replace("\040", " "), parts[2]))
+        else:
+            out = subprocess.run(["mount"], capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                m = re.match(r".+? on (.+) \(([^,)]+)", line)
+                if m:
+                    mounts.append((m.group(1), m.group(2)))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    best = max((m for m in mounts if path == m[0] or path.startswith(m[0].rstrip("/") + "/")),
+               key=lambda m: len(m[0]), default=None)
+    if not best:
+        return ""
+    return "FAT32" if best[1].lower() in ("vfat", "msdos", "fat", "fat32") else best[1]
 
 
 class Segment:

@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from . import engine
+from . import engine, osutil
 from .config import DOWNLOADS_FILE, Settings, category_for
 from .engine import COMPLETE, DOWNLOADING, ERROR, PAUSED, QUEUED, Download, SpeedLimiter
 
@@ -152,12 +152,8 @@ class Manager:
 
     def _after_done(self):
         action = self.settings["scheduler"].get("after_done", "none")
-        if action == "shutdown":
-            subprocess.Popen(["shutdown", "/s", "/t", "60", "/c", "Xload finished its queue."])
-        elif action == "hibernate":
-            subprocess.Popen(["shutdown", "/h"])
-        elif action == "sleep":
-            subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+        if action in ("shutdown", "hibernate", "sleep"):
+            osutil.power_action(action)
         elif action == "exit":
             self.events.put(("exit", None))
 

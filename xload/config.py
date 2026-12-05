@@ -5,7 +5,9 @@ import threading
 from pathlib import Path
 
 APP_NAME = "Xload"
-DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
+from .osutil import data_dir
+
+DATA_DIR = data_dir(APP_NAME)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SETTINGS_FILE = DATA_DIR / "settings.json"
 DOWNLOADS_FILE = DATA_DIR / "downloads.json"
@@ -40,7 +42,7 @@ DEFAULTS = {
     "notify": True,
     "show_progress_window": True,
     "start_immediately": True,
-    "show_complete_dialog": True,
+    "show_complete_dialog": False,   # a quiet notification is shown instead
     "verify_ssl": True,
     "scheduler": {
         "enabled": False,

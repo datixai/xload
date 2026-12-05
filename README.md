@@ -2,9 +2,9 @@
 
 # Xload
 
-Xload is a fast, free download manager for Windows 11, built for slow and unstable internet. It splits every file into many parts and downloads them at the same time over separate connections, keeps going when the line drops, and picks up exactly where it stopped after a pause, a crash or a restart.
+Xload is a fast, free and open source download manager for Windows 10 and 11, built for slow and unstable internet. It splits every file into many parts and downloads them at the same time over separate connections, keeps going when the line drops, and picks up exactly where it stopped after a pause, a crash or a restart.
 
-**Developed by Datix AI**
+**[Developed by Datix AI](https://datixai.com)**. No ads, no pop-ups, no tracking, no paid version.
 
 ![Progress window: 8 connections downloading their own parts at the same time](docs/screenshots/progress-window.png)
 
@@ -34,7 +34,7 @@ Xload is a fast, free download manager for Windows 11, built for slow and unstab
 
 ## Install and run
 
-**Easy way:** download `Xload.exe` (or build it, see below) and double-click it. It asks to install itself for your user (no admin needed), then adds Xload to the Start menu, the desktop and Settings > Apps. Uninstall from Settings > Apps like any other app.
+**Easy way:** download `Xload.exe` from the [Releases page](https://github.com/datixai/xload/releases) and double-click it. If Windows SmartScreen warns (the app is not signed with a paid certificate), click **More info**, then **Run anyway**. It asks to install itself for your user (no admin needed), then adds Xload to the Start menu, the desktop and Settings > Apps. Uninstall from Settings > Apps like any other app.
 
 **From source** (Python 3.10 or newer):
 
@@ -109,6 +109,17 @@ assets/        icons
 - Use the scheduler for night packages: start at 02:00 and shut down when done.
 - Set a speed limit while you browse, and remove it at night.
 
+## Xload on every platform
+
+| Platform | Repository | Download |
+|---|---|---|
+| Windows 10 and 11 | [datixai/xload](https://github.com/datixai/xload) | Xload.exe |
+| macOS (Apple Silicon) | [datixai/xload-mac](https://github.com/datixai/xload-mac) | Xload-mac.dmg |
+| Linux (Ubuntu, Debian, Mint, Fedora, Arch...) | [datixai/xload-linux](https://github.com/datixai/xload-linux) | .deb or .tar.gz |
+| Android 10 and newer | [datixai/xload-android](https://github.com/datixai/xload-android) | Xload.apk |
+
+All versions are free and open source (MIT licence): no ads, no pop-ups, no tracking, no paid version.
+
 ---
 
-Developed by Datix AI
+**[Developed by Datix AI](https://datixai.com)**. Free and open source under the [MIT licence](LICENSE).
