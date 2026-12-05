@@ -57,3 +57,4 @@ run.bat, build.bat
 - 2026-12-06: Hardened for 100 GB+ downloads (see Status).
 - 2026-12-06: Made the core cross-platform (osutil.py, install.py per OS), clickable Datix AI credit (datixai.com) in app, tray, About and extension, Firefox support in the extension, completion pop-up off by default, MIT licence, smoke test and GitHub Actions build with releases. Created xload-mac, xload-linux and xload-android repos.
 - 2026-12-06: v1.1.0 released. Privacy pass: removed location, PC and local folder notes from this file; no keys, tokens or user paths in the repo.
+- 2026-12-06: Security audit (docs/security in datixai/xload). Fixed local bridge Host check (DNS rebinding) and file name cleaning (path traversal). Next: release v1.1.1.
