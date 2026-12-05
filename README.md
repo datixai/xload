@@ -65,6 +65,20 @@ pythonw -m xload https://example.com/file.zip
 
 If Xload is already open, the link is passed to the open window.
 
+## Safe for very large files (100 GB and more)
+
+Xload is built so a big download never ends up silently damaged:
+
+- **Power cuts and crashes:** written data is forced onto the disk every 2 seconds, and only that confirmed part is saved as progress. After a crash, Xload resumes from the last confirmed byte, so no empty gaps can hide in the file.
+- **File changed on the server:** Xload remembers the file's version (ETag / Last-Modified) and asks the server for parts of that exact version only. If the file was replaced, it stops with a clear message instead of mixing old and new data.
+- **Wrong data from the server:** every part's byte range and total size are checked before anything is written.
+- **Disk:** free space is checked before starting, FAT32 drives (4 GB file limit) are refused for big files, a full disk pauses the download with a message, and huge files are created as sparse files so writing never stalls.
+- **Finish check:** before the file gets its real name, Xload checks that every byte is covered by a finished part and that the size matches. With a checksum (SHA-256 or MD5), a file that does not match keeps its `.xload` name.
+- **Internet down for a long time:** downloads that stopped because of the connection are retried automatically every minute.
+- **Download list:** saved safely with a backup copy, so a crash while saving cannot lose your list.
+
+Tip: for very large files, choose a download folder on a drive with enough free space (Options > General).
+
 ## How it works
 
 1. Xload asks the server for the file size and whether it allows byte ranges (resume).

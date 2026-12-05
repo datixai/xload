@@ -17,7 +17,7 @@ import requests
 from . import __version__, CREDIT, REPO_URL
 from . import install as installer
 from .config import CATEGORIES, Settings
-from .engine import (COMPLETE, DOWNLOADING, ERROR, PAUSED, QUEUED, STOPPED, Download,
+from .engine import (COMPLETE, DOWNLOADING, ERROR, PAUSED, QUEUED, STOPPED, VERIFYING, Download,
                      human_size, human_time, name_from_url)
 from .manager import Manager
 from .server import start_server
@@ -407,7 +407,8 @@ class ProgressDialog(tk.Toplevel):
         pct = d.progress
         self.title(f"{pct:.0f}%  {d.filename}")
         self.v_name.set(d.filename)
-        self.vars["Status"].set(d.status + (f": {d.error}" if d.error else ""))
+        self.vars["Status"].set(f"Checking file {d.verify_progress:.0f}%" if d.status == VERIFYING
+                                else d.status + (f": {d.error}" if d.error else ""))
         self.vars["File size"].set(human_size(d.size))
         self.vars["Downloaded"].set(f"{human_size(d.downloaded if d.status != COMPLETE else d.size)}"
                                     + (f"  of  {human_size(d.size)}" if d.size > 0 else ""))

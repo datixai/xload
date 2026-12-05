@@ -6,6 +6,7 @@ Context file for Claude on any PC. Read this first. Update "Status", "Next steps
 Xload is Datix AI's own download manager for Windows 11, with the main features of classic download managers (multi-connection segmented downloads, resume, queue, scheduler, speed limit, browser and clipboard capture, site grabber, batch download). Made because internet in AJK is slow and unstable. Own product, not a client project. Repo: github.com/datixai/xload.
 
 ## Status (2026-12-06)
+- Done (06 Dec, later): large-file safety: fsync every 2 s and save only confirmed bytes, If-Range + ETag/Last-Modified checks, Content-Range checks, free space and FAT32 checks, sparse part files, gap/size check before rename, bad checksum keeps .xload, auto-retry network errors every minute, download list saved with fsync + .bak. All tested on a local server (crash mid-download, file changed, bad ranges, 50 TB, checksums).
 - Done (06 Dec): Xload.exe build with icon, version info, bundled extension; self-install per user (Start menu, desktop, Settings > Apps, uninstall); tray icon with notifications; start with Windows option; live progress window with per-connection table; downloaded/total column; drop connections on HTTP 429; retry first connection; referer fallback on 403. Tested in Chrome 158 and Edge 158.
 - Done (05 Dec): engine (segments, dynamic splitting, resume, retries, limiter, checksum), manager (queue, scheduler, shutdown actions), local bridge on 127.0.0.1:9614, tkinter GUI with all dialogs, Chrome/Edge MV3 extension, icons, README, run.bat, build.bat.
 - In progress: nothing.
@@ -52,3 +53,4 @@ run.bat, build.bat
 ## Progress log
 - 2026-12-05: Project created. Full first version built and tested (10 MB file, 8 connections, pause and resume, checksum matched). Pushed to github.com/datixai/xload (private).
 - 2026-12-06: Made it a proper app (exe, self-installer, tray, version info). Tested browser capture in Chrome 158 and Edge 158 (exe, msi, 7z, dat caught automatically; right-click on links and playing media works). Added live progress window per download with per-connection table, downloaded/total column, HTTP 429 connection backoff, first-connection retries.
+- 2026-12-06: Hardened for 100 GB+ downloads (see Status). Note: this PC has about 27 GB free on C: and 42 GB on D:, so 100 GB files need another drive.

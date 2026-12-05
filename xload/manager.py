@@ -21,6 +21,7 @@ class Manager:
         self.queue_running = False
         self._queue_touched = False
         self._lock = threading.RLock()
+        self._save_lock = threading.Lock()
         self._last_sched_minute = None
         self._load()
         self._stop = threading.Event()
@@ -28,11 +29,14 @@ class Manager:
 
     # ---------------------------------------------------------- persistence
     def _load(self):
-        if not DOWNLOADS_FILE.exists():
-            return
-        try:
-            items = json.loads(DOWNLOADS_FILE.read_text("utf-8"))
-        except (OSError, ValueError):
+        items = None
+        for f in (DOWNLOADS_FILE, DOWNLOADS_FILE.with_suffix(".bak")):
+            try:
+                items = json.loads(f.read_text("utf-8"))
+                break
+            except (OSError, ValueError):
+                continue                             # missing or damaged: try the backup copy
+        if not items:
             return
         for d in items:
             dl = Download(d.pop("url"), d.pop("folder"), d.pop("filename"),
@@ -43,9 +47,18 @@ class Manager:
     def save(self):
         with self._lock:
             data = [d.to_dict() for d in self.downloads]
-        tmp = DOWNLOADS_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1), "utf-8")
-        os.replace(tmp, DOWNLOADS_FILE)
+        with self._save_lock:
+            tmp = DOWNLOADS_FILE.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, indent=1))
+                f.flush()
+                os.fsync(f.fileno())                 # the list itself must survive a power cut
+            if DOWNLOADS_FILE.exists():
+                try:
+                    os.replace(DOWNLOADS_FILE, DOWNLOADS_FILE.with_suffix(".bak"))
+                except OSError:
+                    pass
+            os.replace(tmp, DOWNLOADS_FILE)
 
     # ---------------------------------------------------------------- items
     def add(self, url, folder=None, filename=None, start=True, queued=False, **opts):
@@ -166,6 +179,18 @@ class Manager:
             self.stop_queue()
             self.events.put(("info", "Scheduler stopped the download queue."))
 
+    def _tick_auto_retry(self):
+        """Downloads that stopped because the connection was down are tried again every minute."""
+        now = time.monotonic()
+        for d in self.downloads:
+            if d.status == ERROR and d.retryable and not d.running:
+                due = getattr(d, "_retry_at", None)
+                if due is None:
+                    d._retry_at = now + 60
+                elif now >= due:
+                    d._retry_at = None
+                    d.start()
+
     def _finished(self, dl):
         self.events.put(("finished", dl))
 
@@ -175,6 +200,7 @@ class Manager:
             try:
                 self._tick_queue()
                 self._tick_scheduler()
+                self._tick_auto_retry()
                 if time.monotonic() - last_save > 3 and self.active():
                     self.save()
                     last_save = time.monotonic()

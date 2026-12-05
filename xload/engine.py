@@ -10,6 +10,7 @@ crashed download resumes where it stopped.
 import hashlib
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -22,8 +23,11 @@ CHUNK = 64 * 1024
 MIN_SEGMENT = 1024 * 1024          # do not plan segments smaller than 1 MB
 MIN_SPLIT = 512 * 1024             # do not split a remainder smaller than 2 x 512 KB
 
-QUEUED, DOWNLOADING, PAUSED, COMPLETE, ERROR, STOPPED = (
-    "Queued", "Downloading", "Paused", "Complete", "Error", "Stopped")
+QUEUED, DOWNLOADING, PAUSED, COMPLETE, ERROR, STOPPED, VERIFYING = (
+    "Queued", "Downloading", "Paused", "Complete", "Error", "Stopped", "Verifying")
+
+SYNC_EVERY = 2.0                   # seconds between forcing written data onto the disk
+FOUR_GB = 4 * 1024 ** 3
 
 FATAL_CODES = {400, 401, 403, 404, 405, 410, 451}
 
@@ -107,12 +111,47 @@ def human_time(sec):
     return f"{h}h {m:02d}m" if h else (f"{m}m {s:02d}s" if m else f"{s}s")
 
 
+def _set_sparse(f):
+    """Mark a file sparse on NTFS, so writing far into a huge file does not stall while
+    Windows fills everything before it with zeros. Harmless if it fails."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                        ctypes.c_void_p]
+        ret = wintypes.DWORD()
+        k32.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x900C4, None, 0, None, 0,
+                            ctypes.byref(ret), None)        # FSCTL_SET_SPARSE
+    except Exception:                                # noqa: BLE001
+        pass
+
+
+def filesystem_of(folder):
+    """Return the file system name of the drive holding folder, e.g. NTFS, exFAT, FAT32."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        root = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
+        name = ctypes.create_unicode_buffer(64)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64)
+        return name.value if ok else ""
+    except Exception:                                # noqa: BLE001
+        return ""
+
+
 class Segment:
-    __slots__ = ("start", "end", "pos", "active", "state", "conn_no")
+    __slots__ = ("start", "end", "pos", "saved", "active", "state", "conn_no")
 
     def __init__(self, start, end, pos=None):
         self.start, self.end = start, end            # end is inclusive, None = unknown
         self.pos = start if pos is None else pos     # next byte to write
+        self.saved = self.pos                        # bytes before this are safely on the disk
         self.active = False
         self.state = "Waiting"
         self.conn_no = 0                             # which connection works on it (1..n)
@@ -148,6 +187,10 @@ class Download:
         self.description = opts.get("description", "")
         self.connections = opts.get("connections") or (settings["connections"] if settings else 8)
         self.limit_kb = opts.get("limit_kb", 0)
+        self.etag = opts.get("etag", "")
+        self.last_modified = opts.get("last_modified", "")
+        self.retryable = opts.get("retryable", False)   # error was a network problem: retry later
+        self.verify_progress = 0.0
         self.settings = settings
         self.global_limiter = global_limiter or SpeedLimiter()
         self.limiter = SpeedLimiter(self.limit_kb * 1024)
@@ -184,8 +227,10 @@ class Download:
 
     def to_dict(self):
         with self._lock:
-            segs = [[s.start, s.end, s.pos] for s in self.segments]
-        status = self.status if self.status != DOWNLOADING else PAUSED
+            # only progress that is confirmed on disk is saved, so a crash or power cut
+            # can never leave unwritten holes counted as downloaded
+            segs = [[s.start, s.end, s.saved] for s in self.segments]
+        status = PAUSED if self.status in (DOWNLOADING, VERIFYING) else self.status
         return {
             "id": self.id, "url": self.url, "folder": self.folder, "filename": self.filename,
             "name_locked": self.name_locked, "size": self.size, "resumable": self.resumable,
@@ -194,6 +239,7 @@ class Download:
             "user": self.user, "password": self.password, "checksum": self.checksum,
             "checksum_ok": self.checksum_ok, "description": self.description,
             "connections": self.connections, "limit_kb": self.limit_kb,
+            "etag": self.etag, "last_modified": self.last_modified, "retryable": self.retryable,
         }
 
     def set_limit_kb(self, kb):
@@ -208,6 +254,7 @@ class Download:
         self._fatal = None
         self.status = DOWNLOADING
         self.error = ""
+        self.retryable = False
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"dl-{self.id}")
         self._thread.start()
 
@@ -285,6 +332,11 @@ class Download:
                 cl = r.headers.get("Content-Length")
                 self.size = int(cl) if cl and cl.isdigit() else -1
                 self.resumable = False
+            if r.headers.get("Content-Encoding", "identity").lower() not in ("identity", ""):
+                self.resumable = False               # compressed by the server: ranges would not line up
+            # remember the file's version, so a change on the server is noticed on resume
+            self.etag = r.headers.get("ETag", "")
+            self.last_modified = r.headers.get("Last-Modified", "")
             if not self.name_locked:
                 name = name_from_disposition(r.headers.get("Content-Disposition"))
                 if not name:
@@ -342,16 +394,19 @@ class Download:
                     self.filename = p.name
                 with self._lock:
                     self.segments = self._plan()
-                with open(self.part_path, "wb") as f:
-                    if self.size > 0:
-                        f.truncate(self.size)          # reserve space (sparse on NTFS)
-            elif not self.part_path.exists():
+                self._check_disk()
+                self._new_part_file()
+            else:
                 Path(self.folder).mkdir(parents=True, exist_ok=True)
-                with open(self.part_path, "wb") as f:
-                    f.truncate(max(self.size, 0))
-                with self._lock:
-                    for s in self.segments:
-                        s.pos = s.start
+                part_ok = (self.part_path.exists()
+                           and (self.size <= 0 or self.part_path.stat().st_size == self.size))
+                if not part_ok:
+                    # part file missing or damaged: keep the plan, download every part again
+                    self._new_part_file()
+                    with self._lock:
+                        for s in self.segments:
+                            s.pos = s.saved = s.start
+                self._check_disk()
 
             workers = []
             last_bytes, last_t = self.downloaded, time.monotonic()
@@ -415,6 +470,25 @@ class Download:
                 except Exception:                    # noqa: BLE001
                     pass
 
+    def _new_part_file(self):
+        with open(self.part_path, "wb") as f:
+            if self.size > 0:
+                _set_sparse(f)
+                f.truncate(self.size)                # reserve the full length
+
+    def _check_disk(self):
+        """Stop early with a clear message instead of failing (or corrupting) halfway."""
+        if self.size <= 0:
+            return
+        if self.size >= FOUR_GB and filesystem_of(self.folder).upper().startswith("FAT"):
+            raise _Fatal(f"The drive of {self.folder} uses {filesystem_of(self.folder)}, which cannot hold "
+                         "files of 4 GB or more. Choose a folder on an NTFS or exFAT drive.")
+        need = self.size - self.downloaded + 64 * 1024 * 1024
+        free = shutil.disk_usage(self.folder).free
+        if free < need:
+            raise _Fatal(f"Not enough free space: needs {human_size(need)}, "
+                         f"{human_size(free)} free on that drive.")
+
     def _split(self):
         """Dynamic segmentation: give the second half of the biggest remainder to a new connection."""
         if any(not s.active and not s.done for s in self.segments):
@@ -424,7 +498,7 @@ class Download:
         if not best or best.remaining() < 2 * MIN_SPLIT:
             return
         mid = best.pos + best.remaining() // 2
-        new = Segment(mid, best.end)
+        new = Segment(mid, best.end)                 # its saved point starts at mid
         best.end = mid - 1
         self.segments.append(new)
         self.segments.sort(key=lambda s: s.start)
@@ -459,6 +533,7 @@ class Download:
                     attempts += 1
                     seg.state = f"Retry {attempts}: {str(e)[:60]}"
                     if attempts > self._retries():
+                        self.retryable = True
                         self._fatal = RuntimeError(f"Failed after {attempts - 1} retries: {e}")
                         return
                     self._stop.wait(min(2 ** attempts, 30))
@@ -477,8 +552,14 @@ class Download:
         headers = {}
         if self.resumable:
             headers["Range"] = f"bytes={seg.pos}-" + ("" if seg.end is None else str(seg.end))
+            # If-Range: the server sends the range only if the file is still the same version
+            if self.etag and not self.etag.startswith("W/"):
+                headers["If-Range"] = self.etag
+            elif self.last_modified:
+                headers["If-Range"] = self.last_modified
         elif seg.pos != 0:
-            seg.pos = 0                              # cannot resume: start this file again
+            with self._lock:
+                seg.pos = seg.saved = 0              # cannot resume: start this file again
         seg.state = "Connecting..."
         r = session.get(self.url, headers=headers, stream=True, timeout=self._timeout())
         seg.state = "Receiving data..."
@@ -490,30 +571,47 @@ class Download:
             if r.status_code >= 400:
                 raise ConnectionError(f"HTTP {r.status_code}")
             if self.resumable and r.status_code != 206:
-                if seg.pos == 0 and len(self.segments) == 1:
+                if seg.pos == 0 and len(self.segments) == 1 and "If-Range" not in headers:
                     self.resumable = False
                 else:
-                    raise _Fatal("Server stopped allowing resume for this link")
+                    raise _Fatal("The file changed on the server (or the server stopped allowing resume). "
+                                 "Use 'Restart from zero' to download the current version.")
+            if self.resumable:
+                self._check_range(r, seg)
             got_any = False
             with open(self.part_path, "r+b") as f:
                 f.seek(seg.pos)
-                for chunk in r.iter_content(CHUNK):
-                    if self._stop.is_set():
-                        return got_any
-                    if not chunk:
-                        continue
-                    with self._lock:
-                        if seg.end is not None:
-                            chunk = chunk[: seg.end - seg.pos + 1]
-                        if chunk:
-                            f.write(chunk)
-                            seg.pos += len(chunk)
-                        stop_now = seg.done
-                    got_any = True
-                    if stop_now:
-                        return True
-                    self.limiter.consume(len(chunk))
-                    self.global_limiter.consume(len(chunk))
+                last_sync = time.monotonic()
+                try:
+                    for chunk in r.iter_content(CHUNK):
+                        if self._stop.is_set():
+                            return got_any
+                        if not chunk:
+                            continue
+                        with self._lock:
+                            if seg.end is not None:
+                                chunk = chunk[: seg.end - seg.pos + 1]
+                            if chunk:
+                                try:
+                                    f.write(chunk)
+                                except OSError as e:
+                                    raise _Fatal(f"Could not write to the disk ({e}). "
+                                                 "Free some space and resume.") from e
+                                seg.pos += len(chunk)
+                            stop_now = seg.done
+                        got_any = True
+                        if stop_now:
+                            return True
+                        if time.monotonic() - last_sync >= SYNC_EVERY:
+                            self._sync(f, seg)
+                            last_sync = time.monotonic()
+                        self.limiter.consume(len(chunk))
+                        self.global_limiter.consume(len(chunk))
+                finally:
+                    try:
+                        self._sync(f, seg)           # whatever happens, make written bytes count
+                    except OSError:
+                        pass
             if seg.end is None:                      # unknown size: stream end means done
                 with self._lock:
                     seg.end = seg.pos - 1
@@ -523,17 +621,73 @@ class Download:
         finally:
             r.close()
 
+    def _sync(self, f, seg):
+        """Force written bytes onto the disk, then mark them as safely saved."""
+        f.flush()
+        os.fsync(f.fileno())
+        with self._lock:
+            seg.saved = seg.pos
+
+    def _check_range(self, r, seg):
+        """The server must send exactly the bytes we asked for, from the same file."""
+        cr = r.headers.get("Content-Range", "")
+        m = re.match(r"\s*bytes\s+(\d+)-(\d+)/(\d+|\*)", cr)
+        if not m:
+            raise ConnectionError(f"server sent no valid Content-Range ({cr!r})")
+        start, total = int(m.group(1)), m.group(3)
+        if start != seg.pos:
+            raise ConnectionError(f"server sent bytes from {start}, expected {seg.pos}")
+        if total != "*" and self.size > 0 and int(total) != self.size:
+            raise _Fatal(f"The file size on the server changed ({human_size(int(total))} instead of "
+                         f"{human_size(self.size)}). Use 'Restart from zero'.")
+        etag = r.headers.get("ETag", "")
+        if self.etag and etag and not self.etag.startswith("W/") and etag != self.etag:
+            raise _Fatal("The file changed on the server since the download started. "
+                         "Use 'Restart from zero' to download the current version.")
+        enc = r.headers.get("Content-Encoding", "identity").lower()
+        if enc not in ("identity", ""):
+            raise _Fatal(f"The server compressed a part ({enc}); it cannot be resumed safely. "
+                         "Use 'Restart from zero'.")
+
     def _finish(self):
-        if self.size > 0 and self.part_path.stat().st_size > self.size:
-            with open(self.part_path, "r+b") as f:
-                f.truncate(self.size)
+        # 1. every byte of the file must be covered by a finished part, with no gaps or overlaps
+        if self.size > 0:
+            segs = sorted(self.segments, key=lambda s: s.start)
+            expect = 0
+            for s in segs:
+                if s.start != expect or not s.done or s.saved <= s.end:
+                    with self._lock:
+                        s.pos = s.saved              # resume will fetch the unconfirmed bytes again
+                    raise RuntimeError(f"Internal check failed near byte {expect}; "
+                                       "resume to fetch the missing part")
+                expect = s.end + 1
+            if expect != self.size:
+                raise RuntimeError("Internal check failed at the end of the file; resume to finish")
+            real = self.part_path.stat().st_size
+            if real > self.size:
+                with open(self.part_path, "r+b") as f:
+                    f.truncate(self.size)
+            elif real < self.size:
+                raise RuntimeError("The part file is shorter than expected; use 'Restart from zero'")
+        # 2. optional checksum given by the user
         if self.checksum and ":" in self.checksum:
+            self.status = VERIFYING
             algo, expected = self.checksum.split(":", 1)
             h = hashlib.new(algo.strip().lower())
+            total = max(self.part_path.stat().st_size, 1)
+            done = 0
             with open(self.part_path, "rb") as f:
-                for block in iter(lambda: f.read(1024 * 1024), b""):
+                for block in iter(lambda: f.read(4 * 1024 * 1024), b""):
                     h.update(block)
+                    done += len(block)
+                    self.verify_progress = done * 100.0 / total
             self.checksum_ok = h.hexdigest().lower() == expected.strip().lower()
+            if not self.checksum_ok:
+                # keep the .xload file so nothing wrong gets its final name
+                self.status = ERROR
+                self.error = ("Checksum does not match: the file is damaged or not the expected one. "
+                              "Use 'Restart from zero'.")
+                return
         target = self.path
         if target.exists():
             target = unique_path(target)
@@ -541,8 +695,6 @@ class Download:
         os.replace(self.part_path, target)
         self.finished = time.time()
         self.status = COMPLETE
-        if self.checksum_ok is False:
-            self.error = "Checksum does not match"
 
 
 class _Fatal(Exception):
